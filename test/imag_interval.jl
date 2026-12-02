@@ -60,7 +60,9 @@
         r = approx(f, tol=1e-5)
         @test !pass(f, r, pts, atol=1e-10)
         @test pass(f, r, pts, atol=5e-5)
-        f = x -> abs(x);  @test pass(f, approx(f, stagnation=30), pts, atol=1e-10)
+        # abs needs a little over degree 100 to converge; at the default cap the best iterate
+        # is a near-tie that depends on roundoff, and some have an unresolved spike near 0.
+        f = x -> abs(x);  @test pass(f, approx(f, stagnation=30, max_degree=150), pts, atol=1e-10)
         f = x -> abs(x - 0.95);  @test pass(f, approx(f, stagnation=30), pts, atol=1e-9)
     end
 
