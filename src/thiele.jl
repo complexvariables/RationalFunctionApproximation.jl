@@ -312,7 +312,9 @@ function derivative(r::Thiele{T,S}, orders::AbstractVector{<:Integer}) where {T,
     index = 1 .+ orders
     return function(ζ)
         d = _derivative!(ζ, w, z, order, A, B, vals)
-        if isreal(ζ) && isreal(r)
+        # Decide on the type of ζ, not its value: a complex ζ with zero imaginary part must
+        # still give a complex result, or callers sampling a curve get mixed element types.
+        if ζ isa Real && isreal(r)
             d = real(d)
         end
         return d[index]

@@ -260,7 +260,9 @@ function derivative(r::Barycentric{T,S}, orders::AbstractVector{<:Integer}) wher
     δ, space = _derivative_setup(Barycentric, z, zero(complex(eltype(z))), order)
     return function(ζ)
         d = _derivative!(ζ, w, y, z, order, δ, space...)
-        if isreal(ζ) && isreal(r)
+        # Decide on the type of ζ, not its value: a complex ζ with zero imaginary part must
+        # still give a complex result, or callers sampling a curve get mixed element types.
+        if ζ isa Real && isreal(r)
             d = real(d)
         end
         return d[index]

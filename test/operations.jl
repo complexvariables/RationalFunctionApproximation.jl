@@ -24,6 +24,17 @@
         end
     end
 
+    @testset "Derivative value type for $method" for method in (Thiele, Barycentric)
+        # The result type follows the type of the argument, not its value
+        r = approximate(x -> 1 / (1.1 - x), unit_interval, method()).fun
+        @test isreal(r)
+        dr = derivative(r)
+        @test dr(0.5) isa Float64
+        @test dr(1.0 + 0.0im) isa ComplexF64
+        @test dr(0.5 + 0.5im) isa ComplexF64
+        @test derivative(r, 0:2)(1.0 + 0.0im) isa Vector{ComplexF64}
+    end
+
     @testset "Arithmetic with $method" verbose=true for method in (Barycentric, Thiele)
         @testset "Domain $iter" for (iter, domain) in enumerate((unit_interval, Shapes.square))
             e = approximate(exp, domain, method())
