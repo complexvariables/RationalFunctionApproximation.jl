@@ -68,6 +68,23 @@
         end
     end
 
+    @testset "Thiele evaluation at clustered nodes" begin
+        # Greedy Thiele nodes for |x| cluster exponentially at the origin. The division-free
+        # pair recurrence used for evaluation then underflowed unless rescaled, and the
+        # iteration stagnated near 1e-8 in both Float64 and Double64.
+        r = approximate(abs, Segment{Double64}(-1, 1), Thiele(); max_degree=200, stagnation=20)
+        @test status(r).error < 1e-13
+        @test pass(abs, r, range(Double64(-1), Double64(1), 20001), atol=1e-13)
+        # array, scalar, and classic (divide at every step) evaluation agree at the test points
+        τ = Double64.(real.(RFA.test_points(r)))    # `test_points` is shadowed in this file
+        u = [RFA._evaluate_classic(r.fun, z) for z in τ]
+        @test maximum(abs, r(τ) - u) < 1e-28
+        @test maximum(abs, r.(τ) - u) < 1e-28
+
+        r = approximate(abs, Segment(-1.0, 1.0), Thiele(); max_degree=200, stagnation=20)
+        @test isconverged(r)
+    end
+
     @testset "Float type conversion for $method" for method in (Barycentric, Thiele)
         f = z -> abs(z - 1im)
         r = approximate(f, unit_interval, method())

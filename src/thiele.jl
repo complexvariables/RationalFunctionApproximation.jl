@@ -150,17 +150,68 @@ function evaluate!(t::AbstractArray, r::Thiele, z::AbstractArray{<:Number},
     else
         a .= r.weights[n]
         b .= z .- r.nodes[n-1]
+        bounds = _rescaling_bounds(real(float(eltype(t))))
         @inbounds for k in n-1:-1:2
-            t .= b
-            axpy!(r.weights[k], a, t)
-            b .= a .* (z .- r.nodes[k-1])
-            a .= t
+            w, ζ = r.weights[k], r.nodes[k-1]
+            ok = true
+            @simd for i in eachindex(t, z, a, b)
+                aᵢ, bᵢ = w * a[i] + b[i], a[i] * (z[i] - ζ)
+                a[i], b[i] = aᵢ, bᵢ
+                ok &= _in_range(_mag(aᵢ) + _mag(bᵢ), bounds)
+            end
+            ok || _rescale!(a, b, bounds)
         end
         t .= r.weights[1] .+ b ./ a
         # retroactively correct at infinite inputs
         t[isinf.(z)] .= r(Inf)
     end
     return t
+end
+
+# The pair recurrences here (`evaluate!`, `_evaluate_numden`, and relatives) carry the
+# numerator and denominator of a continued-fraction tail separately, dividing only at the
+# end. Their magnitudes drift geometrically, by roughly a factor |z - zₖ| per step, so when
+# nodes cluster (e.g., at a singularity) the state underflows to subnormals or zero long before
+# the ratio itself is in any danger. Extended precision such as Double64 does not help, since
+# it shares the exponent range of Float64. Only ratios of the state matter, so we rescale all
+# of it by a common power of 2, which is exact, whenever it leaves the central half of the
+# exponent range.
+#
+# The check runs at every step of the hot loops, so the common case is kept cheap: the scale
+# of the state is measured in Float64 (only its exponent matters, and conversion is nearly free
+# for the hardware types and for double-double types such as Double64), as a sum of magnitudes
+# rather than a NaN-aware `max`, and compared against bounds computed once per call. The
+# rescaling itself is kept out of line.
+_mag(x::Real) = abs(Float64(x))
+_mag(x::Complex) = _mag(real(x)) + _mag(imag(x))
+
+# The central half of the exponent range of `R`, as Float64 bounds on the scale of the state.
+# For BigFloat these are 0 and Inf, which effectively turns rescaling off.
+function _rescaling_bounds(::Type{R}) where {R<:AbstractFloat}
+    return ldexp(1.0, exponent(floatmin(R)) ÷ 2), ldexp(1.0, exponent(floatmax(R)) ÷ 2)
+end
+_rescaling_bounds(x::Number) = _rescaling_bounds(real(float(typeof(x))))
+
+_in_range(m, (lo, hi)) = (lo <= m) & (m <= hi)
+
+# Power-of-2 factor, of real type `R`, that brings the out-of-range scale `m` back to O(1). A
+# state that is zero, Inf, or NaN is left alone; scaling cannot repair it.
+@noinline function _rescaling(::Type{R}, m::Float64) where {R<:Real}
+    (iszero(m) || !isfinite(m)) && return one(R)
+    return ldexp(one(R), -exponent(m))
+end
+_rescaling(x::Number, m::Float64) = _rescaling(real(typeof(x)), m)
+
+@noinline function _rescale!(a, b, bounds)
+    @inbounds for i in eachindex(a, b)
+        m = _mag(a[i]) + _mag(b[i])
+        if !_in_range(m, bounds)
+            s = _rescaling(a[i], m)
+            a[i] *= s
+            b[i] *= s
+        end
+    end
+    return nothing
 end
 
 function _evaluate_classic(r::Thiele, z::Number)
@@ -185,7 +236,6 @@ end
 _evaluate(r::Thiele, z, ::OneDiv)  = _evaluate_onediv(r, z)
 _evaluate(r::Thiele, z, ::Classic) = _evaluate_classic(r, z)
 
-guard(z) = !iszero(z) && abs(real(z)) < 1e-100 && abs(imag(z)) < 1e-100
 function _evaluate_numden(r::Thiele, z::Number)
     # use 3-term pair recurrence to avoid division until the end
     @assert isfinite(z)
@@ -195,14 +245,16 @@ function _evaluate_numden(r::Thiele, z::Number)
     else
         a = r.weights[n]
         b = z - r.nodes[n-1]
+        bounds = _rescaling_bounds(a + b)
         @inbounds for k in n-1:-1:2
             t = r.weights[k] * a + b
             b = a * (z - r.nodes[k-1])
             a = t
-            if guard(a)    # prevent underflow
-                @debug "scaling to avoid underflow at " z
-                a *= 1e100
-                b *= 1e100
+            m = _mag(a) + _mag(b)
+            if !_in_range(m, bounds)
+                s = _rescaling(a, m)
+                a *= s
+                b *= s
             end
         end
         r.weights[1] * a + b, a
@@ -221,6 +273,7 @@ function _derivative!(ζ, w, z, order, A, B, vals)
     B[1] = ζ - z[n-1]
     B[2] = 1
     B[3:order+1] .= 0
+    bounds = _rescaling_bounds(first(A))
     @inbounds for k in n-1:-1:2
         d = ζ - z[k-1]
         for m in order:-1:0
@@ -228,10 +281,11 @@ function _derivative!(ζ, w, z, order, A, B, vals)
             B[m+1] = d * A[m+1] + (m > 0 ? m * A[m] : 0)
             A[m+1] = t
         end
-        if any(guard, A)
-            A .*= 1e50
-            B .*= 1e50
-            @debug "scaling to avoid underflow at " ζ
+        M = sum(_mag, A) + sum(_mag, B)
+        if !_in_range(M, bounds)
+            s = _rescaling(first(A), M)
+            A .*= s
+            B .*= s
         end
     end
     # numer derivs = w[1] * A + B
@@ -275,6 +329,7 @@ function _evaluate_numden_derivs(r::Thiele, z::Number)
         b = z - r.nodes[n-1]
         aʹ = 0
         bʹ = 1
+        bounds = _rescaling_bounds(a + b)
         @inbounds for k in n-1:-1:2
             d = z - r.nodes[k-1]
             t = r.weights[k] * aʹ + bʹ
@@ -283,6 +338,11 @@ function _evaluate_numden_derivs(r::Thiele, z::Number)
             t = r.weights[k] * a + b
             b = a * d
             a = t
+            m = _mag(a) + _mag(b) + _mag(aʹ) + _mag(bʹ)
+            if !_in_range(m, bounds)
+                s = _rescaling(a, m)
+                a, b, aʹ, bʹ = a * s, b * s, aʹ * s, bʹ * s
+            end
         end
         r.weights[1] * a + b, a, r.weights[1] * aʹ + bʹ, aʹ
     end
@@ -366,10 +426,17 @@ end
 function _new_weight_onediv(z, w, z_new, y_new)
     a = 1
     b = y_new
+    bounds = _rescaling_bounds(y_new + z_new)
     @inbounds for k in eachindex(z)
         t = -w[k] * a + b
         b = a * (z_new - z[k])
         a = t
+        m = _mag(a) + _mag(b)
+        if !_in_range(m, bounds)
+            s = _rescaling(a, m)
+            a *= s
+            b *= s
+        end
     end
     return b / a
 end
@@ -413,7 +480,7 @@ function _sweep!(rbuf, zbuf, abuf, bbuf, r::Thiele, τ, fτ, active)
         zbuf[i] = τ[active[i]]
     end
     evaluate!(rbuf, r, zbuf, abuf, bbuf)
-    @inbounds for i in 1:m       # array evaluation skips the underflow check
+    @inbounds for i in 1:m       # e.g., a zero denominator; the scalar path falls back
         isnan(rbuf[i]) && (rbuf[i] = r(zbuf[i]))
     end
     err_max = abs(fτ[active[1]] - rbuf[1])
