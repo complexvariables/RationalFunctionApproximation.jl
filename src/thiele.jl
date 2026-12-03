@@ -1,49 +1,185 @@
+#####
+##### Coefficient forms
+#####
+
+"""
+    ThieleCoefficients{S}
+
+Abstract supertype for the ways a [`Thiele`](@ref) fraction stores its continued-fraction
+coefficients: [`InverseDifferences`](@ref) (the default) and [`Homogeneous`](@ref).
+"""
+abstract type ThieleCoefficients{S} end
+
+"""
+    InverseDifferences
+
+The classic storage of [`Thiele`](@ref) coefficients, as the inverse differences ``w_k``:
+
+```math
+r(z) = w_1 + \\cfrac{z - z_1}{w_2 + \\cfrac{z - z_2}{w_3 + \\cdots}}.
+```
+
+This is the default. Select it explicitly with `Thiele(InverseDifferences)`.
+"""
+struct InverseDifferences{S} <: ThieleCoefficients{S}
+    w::Vector{S}
+end
+
+"""
+    Homogeneous
+
+Storage of [`Thiele`](@ref) coefficients in homogeneous form, as pairs ``(A_k, B_k)`` with
+ratios ``w_k = A_k / B_k``, so that
+
+```math
+B_1 r(z) = A_1 + \\cfrac{B_1 B_2 (z - z_1)}{A_2 + \\cfrac{B_2 B_3 (z - z_2)}{A_3 + \\cdots}}.
+```
+
+Rescaling a pair ``(A_k, B_k)`` is an equivalence transformation of the continued fraction:
+it changes the scale of the tail that starts at level ``k``, but not the value of ``r``.
+Select this form with `Thiele(Homogeneous)`, e.g. `approximate(f, domain, Thiele(Homogeneous))`.
+"""
+struct Homogeneous{S} <: ThieleCoefficients{S}
+    A::Vector{S}
+    B::Vector{S}
+    function Homogeneous{S}(A::Vector{S}, B::Vector{S}) where {S}
+        @assert length(A) == length(B)
+        return new{S}(A, B)
+    end
+end
+Homogeneous(A::Vector{S}, B::Vector{S}) where {S} = Homogeneous{S}(A, B)
+
+# The kernels read coefficient k as the pair (numer, denom). For the classic form the
+# denominator is `One()`, which the compiler removes, so those kernels cost nothing extra.
+struct One end
+Base.:*(::One, x::Number) = x
+Base.:*(x::Number, ::One) = x
+Base.:*(::One, ::One) = One()
+Base.:/(x::Number, ::One) = x
+Base.broadcastable(o::One) = Ref(o)
+
+numer(c::InverseDifferences, k) = @inbounds c.w[k]
+denom(::InverseDifferences, k) = One()
+numer(c::Homogeneous, k) = @inbounds c.A[k]
+denom(c::Homogeneous, k) = @inbounds c.B[k]
+
+Base.length(c::InverseDifferences) = length(c.w)
+Base.length(c::Homogeneous) = length(c.A)
+Base.eltype(::ThieleCoefficients{S}) where {S} = S
+Base.copy(c::InverseDifferences) = InverseDifferences(copy(c.w))
+Base.copy(c::Homogeneous) = Homogeneous(copy(c.A), copy(c.B))
+Base.isreal(c::InverseDifferences) = isreal(c.w)
+Base.isreal(c::Homogeneous) = isreal(c.A) && isreal(c.B)
+weights(c::InverseDifferences) = c.w
+weights(c::Homogeneous) = c.A ./ c.B
+
+# The form as a selector type (`InverseDifferences` or `Homogeneous`).
+_form(::InverseDifferences) = InverseDifferences
+_form(::Homogeneous) = Homogeneous
+
+# Apply `f` to every stored number, e.g. to change the element type.
+_map(f, c::InverseDifferences) = InverseDifferences(map(f, c.w))
+_map(f, c::Homogeneous) = Homogeneous(map(f, c.A), map(f, c.B))
+_convert(::Type{S}, c::InverseDifferences) where {S} = InverseDifferences(convert(Vector{S}, c.w))
+_convert(::Type{S}, c::Homogeneous) where {S} = Homogeneous(convert(Vector{S}, c.A), convert(Vector{S}, c.B))
+
+# Coefficients of each form from inverse differences (whose denominators are 1)
+_from_weights(::Type{InverseDifferences}, w::Vector) = InverseDifferences(w)
+_from_weights(::Type{Homogeneous}, w::Vector) = Homogeneous(w, one.(w))
+
+# Append the coefficient with inverse difference P/Q. For now the homogeneous form also
+# stores the ratio, with denominator 1.
+_push!(c::InverseDifferences, P, Q) = (push!(c.w, P / Q); c)
+function _push!(c::Homogeneous, P, Q)
+    w = P / Q
+    push!(c.A, w)
+    push!(c.B, one(w))
+    return c
+end
+
+# The value at infinity, for an odd number of nodes, is the sum of the odd-indexed weights.
+_sum_odd(c::InverseDifferences) = sum(c.w[1:2:end])
+_sum_odd(c::Homogeneous) = sum(c.A[1:2:end] ./ c.B[1:2:end])
+
+# Scalar operations on the coefficients:
+# r + s adds s to the first weight
+_add(c::InverseDifferences, s) = InverseDifferences([c.w[1] + s; c.w[2:end]])
+_add(c::Homogeneous, s) = Homogeneous([c.A[1] + s * c.B[1]; c.A[2:end]], copy(c.B))
+# -r negates all weights
+_negate(c::InverseDifferences) = InverseDifferences(-c.w)
+_negate(c::Homogeneous) = Homogeneous(-c.A, copy(c.B))
+# r * s scales the odd weights by s and the even ones by 1/s
+function _scale(c::InverseDifferences, s, ::Type{S}) where {S}
+    w = Vector{S}(undef, length(c))
+    w[1:2:end] .= c.w[1:2:end] * s
+    w[2:2:end] .= c.w[2:2:end] / s
+    return InverseDifferences(w)
+end
+function _scale(c::Homogeneous, s, ::Type{S}) where {S}
+    A = Vector{S}(undef, length(c))
+    A[1:2:end] .= c.A[1:2:end] * s
+    A[2:2:end] .= c.A[2:2:end] / s
+    return Homogeneous(A, convert(Vector{S}, copy(c.B)))
+end
+
+#####
+##### Thiele type
+#####
+
 """
     Thiele (type)
 
 Thiele continued-fraction representation of a rational function. Aliased as `TCF`.
 
+The coefficients are stored in one of the forms [`InverseDifferences`](@ref) (the default)
+or [`Homogeneous`](@ref). To choose the form for an approximation, pass `Thiele(form)` as
+the method, e.g. `approximate(f, domain, Thiele(Homogeneous))`.
+
 # Fields
 - `nodes`: interpolation nodes of the rational function
 - `values`: values at the nodes
-- `weights`: continued-fraction (inverse-difference) coefficients
+- `coeffs`: continued-fraction coefficients; [`weights`](@ref) gives them as inverse differences
 """
-struct Thiele{T,S} <: AbstractRationalInterpolant{T,S}
+struct Thiele{T,S,C<:ThieleCoefficients{S}} <: AbstractRationalInterpolant{T,S}
     nodes::Vector{S}
     values::Vector{S}
-    weights::Vector{S}
+    coeffs::C
     function Thiele{T}(
         node::AbstractVector{S},
         value::AbstractVector{S},
-        weight::AbstractVector{S}
-        ) where {T <: AbstractFloat, S <: RealComplex{T}}
-        @assert length(node) == length(value) == length(weight)
-        new{T,S}(node, value, weight)
+        coeffs::C
+        ) where {T <: AbstractFloat, S <: RealComplex{T}, C <: ThieleCoefficients{S}}
+        @assert length(node) == length(value) == length(coeffs)
+        new{T,S,C}(node, value, coeffs)
     end
     function Thiele{T,S}(
         node::AbstractVector{S},
         value::AbstractVector{S},
-        weight::AbstractVector{S}
-        ) where {T <: AbstractFloat, S <: RealComplex{T}}
-        @assert length(node) == length(value) == length(weight)
-        new{T,S}(node, value, weight)
+        coeffs::C
+        ) where {T <: AbstractFloat, S <: RealComplex{T}, C <: ThieleCoefficients{S}}
+        @assert length(node) == length(value) == length(coeffs)
+        new{T,S,C}(node, value, coeffs)
     end
 end
 
 # Convert the numeric type:
 function Base.convert(::Type{F}, r::Thiele{T,S}) where {F<:AbstractFloat,T,S<:Real}
-    return Thiele{F,F}( F.(nodes(r)), F.(values(r)), F.(weights(r)))
+    return Thiele{F,F}( F.(nodes(r)), F.(values(r)), _map(F, r.coeffs))
 end
 
 function Base.convert(::Type{F}, r::Thiele{T,S}) where {F<:AbstractFloat,T,S<:Complex}
     CF = complex(F)
-    return Thiele{F,CF}( CF.(nodes(r)), CF.(values(r)), CF.(weights(r)))
+    return Thiele{F,CF}( CF.(nodes(r)), CF.(values(r)), _map(CF, r.coeffs))
 end
 
 # convenience accessors amd overloads
 nodes(r::Thiele) = r.nodes
 Base.values(r::Thiele) = r.values
-weights(r::Thiele) = r.weights
+weights(r::Thiele) = weights(r.coeffs)
+
+# The homogeneous coefficients (A, B), with weights A ./ B. Internal for now.
+homogeneous_weights(r::Thiele{T,S,<:Homogeneous}) where {T,S} = (r.coeffs.A, r.coeffs.B)
+
 function degrees(r::Thiele)
     n = length(r.nodes) - 1
     q, s = divrem(n, 2)
@@ -51,11 +187,15 @@ function degrees(r::Thiele)
 end
 degree(r::Thiele) = div(length(r.nodes) - 1, 2)
 
-Base.isreal(r::Thiele) = isreal(r.nodes) && isreal(r.weights)
+Base.isreal(r::Thiele) = isreal(r.nodes) && isreal(r.coeffs)
 
 function Base.copy(r::Thiele)
-    return Thiele(copy(r.nodes), copy(r.values), copy(r.weights))
+    return Thiele(copy(r.nodes), copy(r.values), copy(r.coeffs))
 end
+
+# Print the classic form as `Thiele{T, S}`, as before the form became a type parameter.
+_showtype(::Thiele{T,S,<:InverseDifferences}) where {T,S} = "Thiele{$T, $S}"
+_showtype(::Thiele{T,S,<:Homogeneous}) where {T,S} = "Thiele{$T, $S, Homogeneous}"
 
 const TCF = Thiele    # alias
 
@@ -111,14 +251,15 @@ See also [`set_eval_method`](@ref).
 """
 set_weight_method(m::ThieleMethod) = (@eval default_weight_method() = $m; m)
 
-# Empty instance, used only as a method selector in `approximate`.
-Thiele() = Thiele(Float64[], Float64[], Float64[])
+# Empty instances, used only as method selectors in `approximate`; e.g. `Thiele(Homogeneous)`.
+Thiele() = Thiele(InverseDifferences)
+Thiele(::Type{C}) where {C<:ThieleCoefficients} = Thiele(Float64[], Float64[], _from_weights(C, Float64[]))
 
 # Evaluation at a point
 function evaluate(r::Thiele, z::Number, method::ThieleMethod=default_eval_method())
     return if isinf(z)
         if isodd(length(r.nodes))
-            sum(r.weights[1:2:end])
+            _sum_odd(r.coeffs)
         else
             Inf
         end
@@ -144,24 +285,26 @@ end
 function evaluate!(t::AbstractArray, r::Thiele, z::AbstractArray{<:Number},
     a::AbstractArray, b::AbstractArray)
     # use 3-term pair recurrence to avoid division until the end
-    n = length(r.weights)
+    c = r.coeffs
+    n = length(c)
     if n == 1
-        t .= r.weights[1]
+        t .= numer(c, 1) / denom(c, 1)
     else
-        a .= r.weights[n]
-        b .= z .- r.nodes[n-1]
+        a .= numer(c, n)
+        β = denom(c, n-1) * denom(c, n)
+        b .= β .* (z .- r.nodes[n-1])
         bounds = _rescaling_bounds(real(float(eltype(t))))
         @inbounds for k in n-1:-1:2
-            w, ζ = r.weights[k], r.nodes[k-1]
+            Aₖ, β, ζ = numer(c, k), denom(c, k-1) * denom(c, k), r.nodes[k-1]
             ok = true
             @simd for i in eachindex(t, z, a, b)
-                aᵢ, bᵢ = w * a[i] + b[i], a[i] * (z[i] - ζ)
+                aᵢ, bᵢ = Aₖ * a[i] + b[i], a[i] * (β * (z[i] - ζ))
                 a[i], b[i] = aᵢ, bᵢ
                 ok &= _in_range(_mag(aᵢ) + _mag(bᵢ), bounds)
             end
             ok || _rescale!(a, b, bounds)
         end
-        t .= r.weights[1] .+ b ./ a
+        t .= (numer(c, 1) .+ b ./ a) ./ denom(c, 1)
         # retroactively correct at infinite inputs
         t[isinf.(z)] .= r(Inf)
     end
@@ -215,12 +358,13 @@ _rescaling(x::Number, m::Float64) = _rescaling(real(typeof(x)), m)
 end
 
 function _evaluate_classic(r::Thiele, z::Number)
+    c = r.coeffs
     n = length(r.nodes)
-    u = last(r.weights)
+    u = numer(c, n)
     @inbounds for k in n-1:-1:1
-        u = r.weights[k] + (z - r.nodes[k]) / u
+        u = numer(c, k) + (denom(c, k) * denom(c, k+1)) * (z - r.nodes[k]) / u
     end
-    return u
+    return u / denom(c, 1)
 end
 
 function _evaluate_onediv(r::Thiele, z::Number)
@@ -239,16 +383,17 @@ _evaluate(r::Thiele, z, ::Classic) = _evaluate_classic(r, z)
 function _evaluate_numden(r::Thiele, z::Number)
     # use 3-term pair recurrence to avoid division until the end
     @assert isfinite(z)
-    n = length(r.weights)
+    c = r.coeffs
+    n = length(c)
     return if n == 1
-        r.weights[1], 1
+        numer(c, 1), denom(c, 1) * 1
     else
-        a = r.weights[n]
-        b = z - r.nodes[n-1]
+        a = numer(c, n)
+        b = (denom(c, n-1) * denom(c, n)) * (z - r.nodes[n-1])
         bounds = _rescaling_bounds(a + b)
         @inbounds for k in n-1:-1:2
-            t = r.weights[k] * a + b
-            b = a * (z - r.nodes[k-1])
+            t = numer(c, k) * a + b
+            b = a * ((denom(c, k-1) * denom(c, k)) * (z - r.nodes[k-1]))
             a = t
             m = _mag(a) + _mag(b)
             if !_in_range(m, bounds)
@@ -257,43 +402,46 @@ function _evaluate_numden(r::Thiele, z::Number)
                 b *= s
             end
         end
-        r.weights[1] * a + b, a
+        numer(c, 1) * a + b, denom(c, 1) * a
     end
 end
 
-function _derivative!(ζ, w, z, order, A, B, vals)
-    n = length(w)
+# Derivatives of orders 0 through `order` at ζ, for the fraction with homogeneous coefficients
+# c and nodes z. The scratch vectors a and b hold the derivatives of the pair state.
+function _derivative!(ζ, c, z, order, a, b, vals)
+    n = length(c)
     if n == 1
-        vals[1] = w[1]
+        vals[1] = numer(c, 1) / denom(c, 1)
         vals[2:order+1] .= 0
         return vals
     end
-    A[1] = w[n]
-    A[2:order+1] .= 0
-    B[1] = ζ - z[n-1]
-    B[2] = 1
-    B[3:order+1] .= 0
-    bounds = _rescaling_bounds(first(A))
+    a[1] = numer(c, n)
+    a[2:order+1] .= 0
+    β = denom(c, n-1) * denom(c, n)
+    b[1] = β * (ζ - z[n-1])
+    b[2] = β * 1
+    b[3:order+1] .= 0
+    bounds = _rescaling_bounds(first(a))
     @inbounds for k in n-1:-1:2
-        d = ζ - z[k-1]
+        β = denom(c, k-1) * denom(c, k)
+        d = β * (ζ - z[k-1])
         for m in order:-1:0
-            t = w[k] * A[m+1] + B[m+1]
-            B[m+1] = d * A[m+1] + (m > 0 ? m * A[m] : 0)
-            A[m+1] = t
+            t = numer(c, k) * a[m+1] + b[m+1]
+            b[m+1] = d * a[m+1] + (m > 0 ? (m * β) * a[m] : 0)
+            a[m+1] = t
         end
-        M = sum(_mag, A) + sum(_mag, B)
+        M = sum(_mag, a) + sum(_mag, b)
         if !_in_range(M, bounds)
-            s = _rescaling(first(A), M)
-            A .*= s
-            B .*= s
+            s = _rescaling(first(a), M)
+            a .*= s
+            b .*= s
         end
     end
-    # numer derivs = w[1] * A + B
-    # denom derivs = A
-    vals[1] = w[1]  + B[1] / A[1]
+    # numerator derivatives are numer(c, 1) * a + b; denominator derivatives are denom(c, 1) * a
+    vals[1] = (numer(c, 1) + b[1] / a[1]) / denom(c, 1)
     for m in 1:order
-        s = sum( binomial(m, j) * vals[j+1] * A[m-j+1] for j in 0:m-1 )
-        vals[m+1] = (w[1] * A[m+1] + B[m+1] - s) / A[1]
+        s = sum( binomial(m, j) * vals[j+1] * a[m-j+1] for j in 0:m-1 )
+        vals[m+1] = (numer(c, 1) * a[m+1] + b[m+1] - denom(c, 1) * s) / (denom(c, 1) * a[1])
     end
     return vals
 end
@@ -304,14 +452,14 @@ function derivative(r::Thiele{T,S}, order::Integer=1) where {T,S}
 end
 
 function derivative(r::Thiele{T,S}, orders::AbstractVector{<:Integer}) where {T,S}
-    w, z = weights(r), nodes(r)
+    c, z = r.coeffs, nodes(r)
     order = maximum(orders)
-     A = similar(complex(z), order+1)
-    B = similar(A)
-    vals = similar(A)
+    a = similar(complex(z), order+1)
+    b = similar(a)
+    vals = similar(a)
     index = 1 .+ orders
     return function(ζ)
-        d = _derivative!(ζ, w, z, order, A, B, vals)
+        d = _derivative!(ζ, c, z, order, a, b, vals)
         # Decide on the type of ζ, not its value: a complex ζ with zero imaginary part must
         # still give a complex result, or callers sampling a curve get mixed element types.
         if ζ isa Real && isreal(r)
@@ -323,21 +471,24 @@ end
 
 
 function _evaluate_numden_derivs(r::Thiele, z::Number)
-    n = length(r.weights)
+    c = r.coeffs
+    n = length(c)
     return if n == 1
-        r.weights[1], 1, 0, 1
+        numer(c, 1), denom(c, 1) * 1, 0, 0
     else
-        a = r.weights[n]
-        b = z - r.nodes[n-1]
+        a = numer(c, n)
+        β = denom(c, n-1) * denom(c, n)
+        b = β * (z - r.nodes[n-1])
         aʹ = 0
-        bʹ = 1
+        bʹ = β * 1
         bounds = _rescaling_bounds(a + b)
         @inbounds for k in n-1:-1:2
-            d = z - r.nodes[k-1]
-            t = r.weights[k] * aʹ + bʹ
-            bʹ = a + d * aʹ
+            β = denom(c, k-1) * denom(c, k)
+            d = β * (z - r.nodes[k-1])
+            t = numer(c, k) * aʹ + bʹ
+            bʹ = β * a + d * aʹ
             aʹ = t
-            t = r.weights[k] * a + b
+            t = numer(c, k) * a + b
             b = a * d
             a = t
             m = _mag(a) + _mag(b) + _mag(aʹ) + _mag(bʹ)
@@ -346,7 +497,7 @@ function _evaluate_numden_derivs(r::Thiele, z::Number)
                 a, b, aʹ, bʹ = a * s, b * s, aʹ * s, bʹ * s
             end
         end
-        r.weights[1] * a + b, a, r.weights[1] * aʹ + bʹ, aʹ
+        numer(c, 1) * a + b, denom(c, 1) * a, numer(c, 1) * aʹ + bʹ, denom(c, 1) * aʹ
     end
 end
 
@@ -355,7 +506,7 @@ function poles(r::Thiele{T,S}) where {T,S}
     (n < 3) && return S[]
     C = diagm(1 => -ones(T, n-2))
     xi = view(r.nodes, 2:n-1)
-    D = diagm(0 => view(r.weights, 2:n), -1 => -ones(T, n-2), 1 => -xi)
+    D = diagm(0 => view(weights(r), 2:n), -1 => -ones(T, n-2), 1 => -xi)
     z = try
         filter(isfinite, eigvals(D, C))
     catch
@@ -369,7 +520,7 @@ function roots(r::Thiele{S,T}) where {S,T}
     n = length(r.nodes)
     C = diagm(1 => -ones(T, n-1))
     xi = view(r.nodes, 1:n-1)
-    D = diagm(0 => r.weights, -1 => -ones(T, n-1), 1 => -xi)
+    D = diagm(0 => weights(r), -1 => -ones(T, n-1), 1 => -xi)
     return filter(isfinite, eigvals(D, C))
 end
 
@@ -397,11 +548,21 @@ function Thiele(nodes::AbstractVector, values::AbstractVector, weights::Abstract
         nodes = values = weights = Float64[]
     end
     nodes, values, weights = promote(nodes, values, weights)
-    T = eltype(values)
-    return Thiele{real_type(T)}(nodes, values, weights)
+    return Thiele(nodes, values, InverseDifferences(convert(Vector, weights)))
 end
 
-function Thiele(x::AbstractVector, y::AbstractVector)
+function Thiele(nodes::AbstractVector, values::AbstractVector, A::AbstractVector, B::AbstractVector)
+    nodes, values, A, B = promote(nodes, values, A, B)
+    return Thiele(nodes, values, Homogeneous(convert(Vector, A), convert(Vector, B)))
+end
+
+function Thiele(nodes::AbstractVector, values::AbstractVector, coeffs::ThieleCoefficients)
+    S = promote_type(eltype(nodes), eltype(values), eltype(coeffs))
+    return Thiele{real_type(S)}(convert(Vector{S}, nodes), convert(Vector{S}, values), _convert(S, coeffs))
+end
+
+# Interpolate the values y at the nodes x, storing the coefficients in the given form.
+function Thiele(x::AbstractVector, y::AbstractVector, ::Type{C}=InverseDifferences) where {C<:ThieleCoefficients}
     idx = axes(x, 1)
     d = copy(y)
     for (len, i) in enumerate(idx)
@@ -409,29 +570,32 @@ function Thiele(x::AbstractVector, y::AbstractVector)
             d[i] = (x[i] - x[k]) / (d[i] - d[k])
         end
     end
-    return Thiele(collect(x), y, d)
+    return Thiele(collect(x), y, _from_weights(C, collect(d)))
 end
 
 # update in-place the nodes and weights
 function add_node!(r::Thiele, z_new, y_new, method::ThieleMethod=default_weight_method())
-    w = _new_weight(method, r.nodes, r.weights, z_new, y_new)
-    if isnan(w)
+    P, Q = _new_weight(method, r.nodes, r.coeffs, z_new, y_new)
+    if isnan(P / Q)
         throw(NaNException("Adding node at $z_new caused NaN weight"))
         @debug("Adding node at $z_new caused NaN weight")
     end
-    push!(r.weights, w)
+    _push!(r.coeffs, P, Q)
     push!(r.nodes, z_new)
     push!(r.values, y_new)
     return r
 end
 
-function _new_weight_onediv(z, w, z_new, y_new)
+# The new coefficient is the inverse difference at z_new, returned as a pair (P, Q) with
+# ratio P/Q. In the projective recursion, with the running inverse difference u = b/a, the
+# step u ← (z_new - zₖ) / (u - Aₖ/Bₖ) becomes (b, a) ← ((z_new - zₖ)Bₖa, Bₖb - Aₖa).
+function _new_weight_onediv(z, c, z_new, y_new)
     a = 1
     b = y_new
     bounds = _rescaling_bounds(y_new + z_new)
     @inbounds for k in eachindex(z)
-        t = -w[k] * a + b
-        b = a * (z_new - z[k])
+        t = denom(c, k) * b - numer(c, k) * a
+        b = a * (denom(c, k) * (z_new - z[k]))
         a = t
         m = _mag(a) + _mag(b)
         if !_in_range(m, bounds)
@@ -440,13 +604,13 @@ function _new_weight_onediv(z, w, z_new, y_new)
             b *= s
         end
     end
-    return b / a
+    return b, a
 end
 
-function _new_weight_classic(z, w, z_new, y_new)
+function _new_weight_classic(z, c, z_new, y_new)
     u = y_new
     @inbounds for k in eachindex(z)
-        D = u - w[k]
+        D = u - numer(c, k) / denom(c, k)
         N = z_new - z[k]
         u =
         if iszero(D)
@@ -459,11 +623,11 @@ function _new_weight_classic(z, w, z_new, y_new)
             N / D
         end
     end
-    return u
+    return u, 1
 end
 
-_new_weight(::OneDiv,  z, w, z_new, y_new) = _new_weight_onediv(z, w, z_new, y_new)
-_new_weight(::Classic, z, w, z_new, y_new) = _new_weight_classic(z, w, z_new, y_new)
+_new_weight(::OneDiv,  z, c, z_new, y_new) = _new_weight_onediv(z, c, z_new, y_new)
+_new_weight(::Classic, z, c, z_new, y_new) = _new_weight_classic(z, c, z_new, y_new)
 
 # Per-iteration kernels for the continuum `approximate` loop below, gathered under one name.
 # They are kept as separate functions so each specializes on the concrete element types of its
@@ -510,7 +674,7 @@ function _sweep!(fτ, f::Function, τ, idx)
 end
 
 function approximate(
-    f::Function, d::Union{ComplexPath,ComplexCurve}, ::Thiele;
+    f::Function, d::Union{ComplexPath,ComplexCurve}, method::Thiele;
     float_type::Type = promote_type(real_type(d), typeof(float(1))),
     tol::Real = 1000*eps(float_type),
     allowed = true,
@@ -563,7 +727,7 @@ function approximate(
     bbuf = S[]
 
     # Initialize rational approximation
-    r = Thiele(σ, fσ)
+    r = Thiele(σ, fσ, _form(method.coeffs))
     history = [IterationRecord(r, NaN, missing)]
 
     # Main iteration
@@ -635,7 +799,7 @@ function approximate(
 end
 
 function approximate(
-    y::AbstractVector{T}, z::AbstractVector{S}, ::Thiele;
+    y::AbstractVector{T}, z::AbstractVector{S}, method::Thiele;
     float_type::Type = promote_type(real_type(eltype(z)), typeof(float(1))),
     tol::AbstractFloat = 1000*eps(float_type),
     allowed::Union{Function,Bool} = true,
@@ -647,7 +811,7 @@ function approximate(
     idx_test = trues(m)
     fmax = maximum(abs, y)     # scale of f
     _, idx_min = findmin(abs, y)
-    r = Thiele([z[idx_min]], [y[idx_min]])
+    r = Thiele([z[idx_min]], [y[idx_min]], _form(method.coeffs))
     y_test = copy(collect(y))
     z_test = copy(collect(z))
     deleteat!(y_test, idx_min)
@@ -705,24 +869,19 @@ end
 # Operations with scalars that can be done quickly.
 
 function Base.:+(r::Thiele, s::Number)
-    w = copy(r.weights)
-    w = [w[1] + s; w[2:end]]
-    return Thiele(r.nodes, r.values .+ s, w)
+    return Thiele(r.nodes, r.values .+ s, _add(r.coeffs, s))
 end
 
 function Base.:-(r::Thiele)
-    return Thiele(r.nodes, -r.values, -r.weights)
+    return Thiele(r.nodes, -r.values, _negate(r.coeffs))
 end
 
 function Base.:*(r::Thiele, s::Number)
     return if iszero(s)
         zer = zero(eltype(r.values))
-        Thiele(r.nodes[1:1], [zer], [zer])
+        Thiele(r.nodes[1:1], [zer], _from_weights(_form(r.coeffs), [zer]))
     else
         y = s * r.values
-        w = Vector{eltype(y)}(undef, length(r.weights))
-        w[1:2:end] .= r.weights[1:2:end] * s
-        w[2:2:end] .= r.weights[2:2:end] / s
-        Thiele(r.nodes, y, w)
+        Thiele(r.nodes, y, _scale(r.coeffs, s, eltype(y)))
     end
 end

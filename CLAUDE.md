@@ -59,7 +59,13 @@ ext/
 Fields: `nodes`, `values`, `weights`, `w_times_f`
 
 **`Thiele{T,S}`** (thiele.jl) — default method; continued fraction representation; alias `TCF = Thiele`  
-Fields: `nodes`, `values`, `weights`  
+Fields: `nodes`, `values`, `coeffs::C`, where the type parameter `C <: ThieleCoefficients` is the
+coefficient form: `InverseDifferences` (default; the weights `wₖ`) or `Homogeneous` (pairs `(Aₖ, Bₖ)`
+with `wₖ = Aₖ/Bₖ`). Select with `Thiele(Homogeneous)`. Kernels read coefficients only through
+`numer(c, k)` / `denom(c, k)`; the classic form's `denom` is the singleton `One()`, which compiles
+away, so it costs nothing. Rescaling a pair `(Aₖ, Bₖ)` is an equivalence transformation (value
+unchanged; exact for powers of 2). `weights(r)` gives the ratios; the internal
+`homogeneous_weights(r)` returns `(A, B)`.  
 Two evaluation strategies: classic and numerically stable `onediv`.
 
 **`PartialFractions{S}`** (parfrac.jl:158) — for approximation with prescribed poles  

@@ -25,6 +25,7 @@ include("approximation.jl")
 
 export Barycentric, AAA, Thiele, TCF, derivative, evaluate
 export ThieleMethod, OneDiv, Classic, set_eval_method, set_weight_method
+export InverseDifferences, Homogeneous
 include("barycentric.jl")
 include("thiele.jl")
 

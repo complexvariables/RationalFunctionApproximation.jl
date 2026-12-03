@@ -25,15 +25,18 @@ Base.isempty(r::AbstractRationalFunction) = degrees(r) == (0, 0)
 "roots(r) returns the roots of the rational function `r`."
 roots(r::AbstractRationalFunction) = error("`roots` not implemented for $(typeof(r))")
 
+# How the type of a rational function is printed; a type can shorten it.
+_showtype(r::AbstractRationalFunction) = string(typeof(r))
+
 function Base.show(io::IO, mimetype::MIME"text/plain", r::AbstractRationalFunction)
     ioc = IOContext(io, :compact=>get(io, :compact, true))
-    println(ioc, "$(typeof(r)) rational function of type $(degrees(r)):")
+    println(ioc, "$(_showtype(r)) rational function of type $(degrees(r)):")
 end
 
 function Base.show(io::IO, r::AbstractRationalFunction)
     print(
         IOContext(io, :compact=>true),
-        "$(typeof(r)) rational function of type $(degrees(r))"
+        "$(_showtype(r)) rational function of type $(degrees(r))"
     )
 end
 #COV_EXCL_STOP
@@ -89,10 +92,10 @@ function Base.show(io::IO, mimetype::MIME"text/plain", r::AbstractRationalInterp
     ioc = IOContext(io,:compact=>get(io, :compact, true))
     len = length(r)
     if len==0
-        println(ioc, "Empty $(typeof(r)) rational interpolant")
+        println(ioc, "Empty $(_showtype(r)) rational interpolant")
         return
     end
-    println(ioc, "$(typeof(r)) rational of type $(degrees(r)):")
+    println(ioc, "$(_showtype(r)) rational of type $(degrees(r)):")
     # print out 3 nodes=>values
     nv, rest = Iterators.peel( zip(nodes(r), values(r)) )
     print(ioc, "    ", Pair(nv...))
@@ -109,12 +112,12 @@ end
 function Base.show(io::IO, r::AbstractRationalInterpolant)
     m = length(r)
     if m==0
-        println(io, "Empty $(typeof(r)) rational interpolant")
+        println(io, "Empty $(_showtype(r)) rational interpolant")
         return
     end
     print(
         IOContext(io,:compact=>true),
-        "$(typeof(r)) rational of type $(degrees(r))"
+        "$(_showtype(r)) rational of type $(degrees(r))"
     )
 end
 # COV_EXCL_STOP

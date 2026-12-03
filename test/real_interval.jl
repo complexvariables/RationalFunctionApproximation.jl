@@ -242,6 +242,88 @@
         x = range(-1, 1, 20);
         r = Thiele(x, f.(x))
         @test maximum(abs(r(x) - f(x)) for x in range(-1,1,1000)) < 1e-10
+        rh = Thiele(x, f.(x), Homogeneous)
+        @test rh.coeffs isa Homogeneous
+        @test maximum(abs(rh(x) - f(x)) for x in range(-1,1,1000)) < 1e-10
+    end
+
+    @testset "Thiele coefficient forms" begin
+        f = x -> tanh(5(x - 0.3))
+        pts = range(-1, 1, 101)
+        @test Thiele().coeffs isa InverseDifferences
+        @test Thiele(InverseDifferences).coeffs isa InverseDifferences
+        @test Thiele(Homogeneous).coeffs isa Homogeneous
+        rc = get_function(approximate(f, unit_interval))
+        rh = get_function(approximate(f, unit_interval, Thiele(Homogeneous)))
+        @test rc.coeffs isa InverseDifferences
+        @test rh.coeffs isa Homogeneous
+        @test get_function(approximate(f, collect(pts), Thiele(Homogeneous))).coeffs isa Homogeneous
+        @test sprint(show, rc) == "Thiele{Float64, Float64} rational of type $(degrees(rc))"
+        @test sprint(show, rh) == "Thiele{Float64, Float64, Homogeneous} rational of type $(degrees(rh))"
+        # operations keep the form
+        @test copy(rh).coeffs isa Homogeneous
+        @test convert(Float32, rh).coeffs isa Homogeneous{Float32}
+        @test all(op -> op.coeffs isa Homogeneous, (rh + 2, -rh, rh * 3, rh * 0))
+        @test isreal(rh) && !isreal(rh * 1im)
+        # While the homogeneous form stores the inverse differences with B = 1, both forms
+        # compute the same approximation, to the last bit.
+        @test nodes(rh) == nodes(rc)
+        @test weights(rh) == weights(rc)
+        @test rh.(pts) == rc.(pts)
+        @test (rh * 3).(pts) == (rc * 3).(pts)
+    end
+
+    # Rescaling the pair (Aₖ, Bₖ) of homogeneous coefficients is an equivalence transformation.
+    @testset "Thiele equivalence transformations, $name" for (name, make, pts) in (
+        ("real", () -> approximate(x -> tanh(5(x - 0.3)), unit_interval, Thiele(Homogeneous)), range(-1, 1, 101)),
+        ("complex", () -> approximate(z -> sin(1 / (1.2 - z)), unit_circle, Thiele(Homogeneous)), 0.9cispi.(range(0, 2, 61))),
+        ("Double64", () -> approximate(exp, Segment{Double64}(-1, 1), Thiele(Homogeneous)), range(Double64(-1), 1, 101)),
+        )
+        r = get_function(make())
+        A, B = RFA.homogeneous_weights(r)
+        n = length(A)
+        @test all(isone, B)
+
+        # Scaling by powers of 2 is exact, so nothing computed from the fraction may change.
+        c = [2.0^(mod(7k, 41) - 20) for k in 1:n]
+        rs = Thiele(nodes(r), values(r), A .* c, B .* c)
+        @test weights(rs) == weights(r)
+        @test rs.(pts) == r.(pts)
+        @test evaluate(rs, collect(pts)) == evaluate(r, collect(pts))
+        @test [evaluate(rs, z, Classic()) for z in pts] == [evaluate(r, z, Classic()) for z in pts]
+        @test rs(Inf) == r(Inf)
+        @test derivative(rs, [1, 2]).(pts) == derivative(r, [1, 2]).(pts)
+        @test residues(rs) == residues(r)
+        @test (rs + 2.5).(pts) == (r + 2.5).(pts)
+        @test (-rs).(pts) == (-r).(pts)
+        @test (rs * 3.7).(pts) == (r * 3.7).(pts)
+        @testset "adding a node with $method" for method in (Classic(), OneDiv())
+            r1, r2 = copy(r), copy(rs)
+            RFA.add_node!(r1, pts[4], 0.5, method)
+            RFA.add_node!(r2, pts[4], 0.5, method)
+            @test weights(r2)[end] == weights(r1)[end]
+            @test r2.(pts) == r1.(pts)
+        end
+
+        # Other scalings are equivalences too, up to rounding.
+        c = [(-1.3 + 0.4im)^mod(k, 7) for k in 1:n]
+        rs = Thiele(nodes(r), values(r), A .* c, B .* c)
+        @test pass(r, rs, pts; rtol=1e-12)
+        @test pass(z -> evaluate(r, z, Classic()), z -> evaluate(rs, z, Classic()), pts; rtol=1e-12)
+        @test isapprox(evaluate(rs, collect(pts)), evaluate(r, collect(pts)); rtol=1e-12)
+        @test isapprox(derivative(rs).(pts), derivative(r).(pts); rtol=1e-10)
+        ζ, res = residues(r)
+        ζs, ress = residues(rs)    # the complex pencil may order the poles differently
+        idx = [argmin(abs.(ζs .- p)) for p in ζ]
+        @test isapprox(ζs[idx], ζ; rtol=1e-10)
+        @test isapprox(ress[idx], res; rtol=1e-8)
+        # (The new node makes a nearly singular fraction, so compare the new weight itself.)
+        for method in (Classic(), OneDiv())
+            r1, r2 = copy(r), copy(rs)
+            RFA.add_node!(r1, pts[4], 0.5, method)
+            RFA.add_node!(r2, pts[4], 0.5, method)
+            @test weights(r2)[end] ≈ weights(r1)[end] rtol=1e-13
+        end
     end
 
     @testset "Vertical scaling in $T" for T in (Float64, Double64)
