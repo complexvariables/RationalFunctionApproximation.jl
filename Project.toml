@@ -1,6 +1,6 @@
 name = "RationalFunctionApproximation"
 uuid = "c92886a3-cb30-4e18-b84f-372dde475ecc"
-version = "0.4.2"
+version = "0.4.3-DEV"
 authors = ["Toby Driscoll <driscoll@udel.edu> and contributors"]
 
 [deps]
