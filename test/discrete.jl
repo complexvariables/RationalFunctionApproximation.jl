@@ -128,4 +128,49 @@
         f = x -> 1 / sin(a + (b-a)*1.05im - x); @test pass(f, approx(f), pts, atol=toler(f))
         f = x -> exp(-10/(a + 1.1*(b-a) - x)); @test pass(f, approx(f), pts, atol=toler(f))
     end
+
+    @testset "Few samples for $method" for method in (Barycentric, Thiele)
+        approx(y, z) = approximate(y, z, method())
+
+        # one sample: a constant, with nothing to test it against
+        r = approx([2.0], [0.3])
+        @test status(r).reason == :exhausted
+        @test status(r).error == 0
+        @test r(0.3) == 2 && r(-0.5) ≈ 2
+
+        # two samples: the linear interpolant (once gave a constant, or a NaN error estimate)
+        f = x -> tanh(50x)
+        z = [0.15, 0.9]
+        r = approx(f.(z), z)
+        @test status(r).reason == :exhausted
+        @test status(r).error ≈ abs(f(0.9) - f(0.15))    # carried forward from the constant
+        @test r(0.5) ≈ f(0.15) + (f(0.9) - f(0.15)) * (0.5 - 0.15) / 0.75
+
+        # several samples, not enough to converge: an interpolant of all the data
+        @testset "$(length(z)) samples" for z in (
+            [-1.0, 0.0, 1.0], [-1.0, -0.2, 0.5, 1.0], range(-1, 1, 5), range(-1, 1, 6),
+            [1im, -1.0, 0.5+0im], Double64[-1, 0, 1], [1, 2, 3]
+            )
+            r = approx(exp.(z), z)
+            @test status(r).reason == :exhausted
+            @test isfinite(status(r).error)
+            @test pass(exp, r, z; rtol=1e-13)
+            @test all(!iszero, RFA.weights(get_function(r)))    # no node is dropped
+            @test pass(exp, r, z .+ 1e-9; rtol=1e-8)            # so r is continuous at nodes
+        end
+
+        # few samples that the iteration can resolve
+        z = [-1.0, 0.0, 1.0]
+        r = approx(fill(2.0, 3), z)
+        @test isconverged(r) && r(0.4) ≈ 2
+    end
+
+    @testset "Few samples give the same interpolant for both methods" begin
+        for z in ([0.3], [0.15, 0.9], [-1.0, 0.0, 1.0], [-1.0, -0.2, 0.5, 1.0],
+                  range(-1, 1, 5), range(-1, 1, 6), [1im, -1.0, 0.5+0im])
+            rb = approximate(exp.(z), z, Barycentric())
+            rt = approximate(exp.(z), z, Thiele())
+            @test rb(0.37) ≈ rt(0.37) rtol=1e-10
+        end
+    end
 end

@@ -73,6 +73,22 @@ end
 
 # construct from Loewner matrix
 function Barycentric(node::AbstractVector, value::AbstractVector, L::AbstractMatrix)
+    m, n = size(L)
+    if m < n
+        # Fewer conditions than weights. A thin SVD would omit the null space, and its last
+        # right singular vector would then maximize the residual, so pad to a square matrix
+        # (which, unlike `svd(L; full=true)`, works for generic number types). If the null
+        # space has dimension above one, the rows ∑ⱼ wⱼ zⱼᵏ = 0 for k < n-1-m lower the
+        # denominator degree to m, which leaves the unique interpolant of type (n-1, m).
+        # With no conditions at all, that is the polynomial interpolant.
+        d = n - 1 - m
+        T = promote_type(eltype(L), float(eltype(node)))
+        c = sum(node) / n
+        ρ = maximum(z -> abs(z - c), node)
+        s = iszero(ρ) ? zeros(T, n) : T.((node .- c) ./ ρ)    # shifted and scaled nodes
+        P = [s[j]^k for k in 0:d-1, j in 1:n]
+        L = [L; P; zeros(T, 1, n)]
+    end
     _, _, V = svd(L)
     return Barycentric(node, value, V[:, end])
 end
@@ -504,7 +520,13 @@ function approximate(
     history = [IterationRecord(r, NaN, missing)]
     n = 1    # iteration counter
     stop = nothing
-    while count(idx_test) > 0
+    while true
+        # With fewer test points than nodes, the weights (a null vector of the Loewner matrix)
+        # make r interpolate every test point, so they can no longer measure the error.
+        if count(idx_test) < length(r.nodes)
+            stop = exhausted_status!(history)
+            break
+        end
         evaluate!(view(values, idx_test), r, view(C, idx_test, 1:n))    # r at test points
         idx_max, err_max = 0, -Inf
         for i in eachindex(y)
@@ -534,7 +556,6 @@ function approximate(
         push!(history, IterationRecord(r, NaN, missing))
         n += 1
     end
-    stop = @something stop ConvergenceStatus(:exhausted, lastindex(history), history)
     return DiscreteApproximation(y, z, r, idx_test, allowed, history, stop)
 end
 

@@ -657,7 +657,12 @@ function approximate(
     history = [IterationRecord(r, NaN, missing)]
     n = 1    # iteration counter
     stop = nothing
-    while length(z) > 0
+    while true
+        # Every sample is a node, so there is nothing left to test against.
+        if isempty(z_test)
+            stop = exhausted_status!(history)
+            break
+        end
         evaluate!(r_test, r, z_test)
         @inbounds for i in eachindex(r_test)   # array evaluation skips the underflow check
             isnan(r_test[i]) && (r_test[i] = r(z_test[i]))
@@ -669,13 +674,7 @@ function approximate(
         reason, best = quitting_check(history, stagnation, tol, fmax, max_iter, allowed)
         if reason !== :iterating
             if reason !== :converged
-                # An infinite error estimate means there is nothing left to test against.
-                if isinf(err_max)
-                    reason, best = :exhausted, lastindex(history)
-                    @info("Used all sample values without convergence")
-                else
-                    @info("Stopping with estimated error $(round(history[best].error, sigdigits=4)) after $n iterations")
-                end
+                @info("Stopping with estimated error $(round(history[best].error, sigdigits=4)) after $n iterations")
                 r = history[best].interpolant
             end
             stop = ConvergenceStatus(reason, best, history)

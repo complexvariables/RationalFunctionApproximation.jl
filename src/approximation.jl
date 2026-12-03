@@ -37,7 +37,8 @@ Why an approximation iteration stopped, and which iterate it returned.
 - `:node_failure`: a new node could not be added
 - `:nan_weight`: a NaN weight was encountered
 - `:refinement`: the path refinement limit was exceeded
-- `:exhausted`: all available sample values were used
+- `:exhausted`: the returned interpolant reproduces all the sample values, leaving none to test it
+  against; its `error` is the estimate carried forward from the previous iterate (0 for a single sample)
 - `:rewound`: the iterate was selected by [`rewind`](@ref), not by the iteration
 
 See also [`isconverged`](@ref), [`get_history`](@ref).
@@ -574,6 +575,15 @@ function best_acceptable(history, allowed)
         all(allowed, history[k].poles) && return k
     end
     return lastindex(err)
+end
+
+# Status for a discrete run whose last iterate reproduces every sample value, so that its
+# error cannot be measured. The previous iterate's error stands in as the estimate.
+function exhausted_status!(history)
+    n = length(history)
+    history[n].error = n > 1 ? history[n-1].error : 0.0
+    n > 1 && @info("Used all sample values without convergence")
+    return ConvergenceStatus(:exhausted, n, history)
 end
 
 # Decide whether the iteration should stop, and on which iterate. Returns a tuple
