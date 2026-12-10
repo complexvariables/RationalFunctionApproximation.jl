@@ -265,12 +265,91 @@
         @test convert(Float32, rh).coeffs isa Homogeneous{Float32}
         @test all(op -> op.coeffs isa Homogeneous, (rh + 2, -rh, rh * 3, rh * 0))
         @test isreal(rh) && !isreal(rh * 1im)
-        # While the homogeneous form stores the inverse differences with B = 1, both forms
-        # compute the same approximation, to the last bit.
-        @test nodes(rh) == nodes(rc)
-        @test weights(rh) == weights(rc)
-        @test rh.(pts) == rc.(pts)
-        @test (rh * 3).(pts) == (rc * 3).(pts)
+        # the stored coefficients, for either form, rebuild the fraction exactly
+        @test RFA.coefficients(rc) isa InverseDifferences
+        @test RFA.coefficients(rc).w == weights(rc)
+        @test RFA.coefficients(approximate(f, unit_interval, Thiele(Homogeneous))) isa Homogeneous
+        for r in (rc, rh)
+            r2 = Thiele(nodes(r), values(r), RFA.coefficients(r))
+            @test typeof(r2) == typeof(r)
+            @test r2.(pts) == r.(pts)
+        end
+        # The forms construct their coefficients differently, so they agree only to rounding.
+        @test degrees(rh) == degrees(rc)
+        @test nodes(rh)[1:8] == nodes(rc)[1:8]
+        @test isapprox(weights(rh)[1:8], weights(rc)[1:8]; rtol=1e-12)
+        @test pass(rh, rc, pts; rtol=1e-12)
+        @test pass(rh * 3, rc * 3, pts; rtol=1e-12)
+        # the stored gauge
+        (; A, B) = RFA.coefficients(rh)
+        @test all(@. 1 <= max(abs(A), abs(B)) < 2)
+        @test weights(rh) == A ./ B
+        # construction methods: projective by default for the homogeneous form only
+        @test RFA.default_weight_method(rc.coeffs) == Classic()
+        @test RFA.default_weight_method(rh.coeffs) == OneDiv()
+        x = collect(range(-1, 1, 9))
+        rd = Thiele(x, exp.(x), Homogeneous)
+        @test rd.coeffs isa Homogeneous
+        @test pass(rd, Thiele(x, exp.(x)), pts; rtol=1e-12)
+        try
+            set_weight_method(Classic())
+            r2 = Base.invokelatest(Thiele, x, exp.(x), Homogeneous)
+            @test pass(r2, rd, pts; rtol=1e-12)
+            (; A, B) = RFA.coefficients(r2)
+            @test all(@. 1 <= max(abs(A), abs(B)) < 2)
+        finally
+            set_weight_method()
+        end
+        @test Base.invokelatest(RFA.default_weight_method, rh.coeffs) == OneDiv()
+    end
+
+    # An infinite coefficient (B = 0) is a valid last coefficient of the homogeneous form, but
+    # adding a node after it is a breakdown.
+    @testset "Thiele infinite coefficient, $T" for T in (Float64, ComplexF64)
+        x, y = T[0, 1, 2], T[1, 3, 5]    # y = 1 + 2x, so the third inverse difference is ∞
+        @test isnan(Thiele(x, y)(T(0.5)))
+        @testset "with $method" for method in (OneDiv(), Classic())
+            r = Thiele(x[1:2], y[1:2], Homogeneous)
+            RFA.add_node!(r, x[3], y[3], method)
+            (; A, B) = RFA.coefficients(r)
+            @test iszero(B[3]) && isone(A[3])
+            @test isinf(weights(r)[3])
+            @test r(T(0.5)) ≈ 2 && r(T(3)) ≈ 7
+            @test evaluate(r, T[0.5, 3]) ≈ [2, 7]
+            @test evaluate(r, T(0.5), Classic()) ≈ 2
+            @test derivative(r)(T(0.7)) ≈ 2
+            @test isinf(r(Inf))
+            @test roots(r) ≈ [-0.5]
+            @test isempty(poles(r))
+            # Every continuation is degenerate, whether or not the new point is on the line.
+            @testset "then adding $y4 with $m" for y4 in (10, 7), m in (OneDiv(), Classic())
+                @test_throws RFA.NaNException RFA.add_node!(copy(r), T(3), T(y4), m)
+            end
+        end
+        @test Thiele(x, y, Homogeneous)(T(0.5)) ≈ 2
+        # the same breakdown in the classic form
+        r = Thiele(x[1:2], y[1:2])
+        RFA.add_node!(r, x[3], y[3], Classic())
+        @test isinf(weights(r)[3])
+        @test all(m -> (try RFA.add_node!(copy(r), T(3), T(10), m); false catch e; e isa RFA.NaNException end),
+            (OneDiv(), Classic()))
+        # the pair (0, 0) is a breakdown
+        r = Thiele(x[1:1], y[1:1], Homogeneous)
+        @test_throws RFA.NaNException RFA.add_node!(r, x[1], y[1])
+    end
+
+    # A zero coefficient makes the node before it unattainable, but construction continues.
+    # (Not for the classic form in complex arithmetic: it reaches 0 through an intermediate
+    # inverse difference 2/0, and complex division by zero gives NaN, not Inf.)
+    @testset "Thiele zero coefficient, $T, $form" for (T, form) in
+        ((Float64, InverseDifferences), (Float64, Homogeneous), (ComplexF64, Homogeneous))
+        x, y = T[0, 1, 2, 3], T[1, 3, 1, 4]    # y₁ = y₃, so the third inverse difference is 0
+        r = Thiele(x[1:3], y[1:3], form)
+        @test iszero(weights(r)[3])
+        @test r(T(0.5)) ≈ 1 && r(T(2.5)) ≈ 1    # the constant 1 misses the node at 1
+        RFA.add_node!(r, x[4], y[4])
+        @test r.(x) ≈ y
+        @test r(T(0.5)) ≈ 13 / 7
     end
 
     # Rescaling the pair (Aₖ, Bₖ) of homogeneous coefficients is an equivalence transformation.
@@ -280,9 +359,9 @@
         ("Double64", () -> approximate(exp, Segment{Double64}(-1, 1), Thiele(Homogeneous)), range(Double64(-1), 1, 101)),
         )
         r = get_function(make())
-        A, B = RFA.homogeneous_weights(r)
+        (; A, B) = RFA.coefficients(r)
         n = length(A)
-        @test all(isone, B)
+        @test all(@. 1 <= max(abs(A), abs(B)) < 2)
 
         # Scaling by powers of 2 is exact, so nothing computed from the fraction may change.
         c = [2.0^(mod(7k, 41) - 20) for k in 1:n]
@@ -315,8 +394,10 @@
         ζ, res = residues(r)
         ζs, ress = residues(rs)    # the complex pencil may order the poles differently
         idx = [argmin(abs.(ζs .- p)) for p in ζ]
-        @test isapprox(ζs[idx], ζ; rtol=1e-10)
-        @test isapprox(ress[idx], res; rtol=1e-8)
+        # The pencil is built from the pairs, so these scalings change it. Poles that cluster
+        # at a singularity (here the essential one at 1.2) are ill-conditioned eigenvalues.
+        @test isapprox(ζs[idx], ζ; rtol=1e-8)
+        @test isapprox(ress[idx], res; rtol=1e-6)
         # (The new node makes a nearly singular fraction, so compare the new weight itself.)
         for method in (Classic(), OneDiv())
             r1, r2 = copy(r), copy(rs)

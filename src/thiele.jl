@@ -35,9 +35,19 @@ ratios ``w_k = A_k / B_k``, so that
 B_1 r(z) = A_1 + \\cfrac{B_1 B_2 (z - z_1)}{A_2 + \\cfrac{B_2 B_3 (z - z_2)}{A_3 + \\cdots}}.
 ```
 
-Rescaling a pair ``(A_k, B_k)`` is an equivalence transformation of the continued fraction:
-it changes the scale of the tail that starts at level ``k``, but not the value of ``r``.
+Rescaling a pair ``(A_k, B_k)`` is an equivalence transformation of the continued fraction.
+It changes the scale of the tail that starts at level ``k``, but not the value of ``r``.
 Select this form with `Thiele(Homogeneous)`, e.g. `approximate(f, domain, Thiele(Homogeneous))`.
+
+New coefficients are computed as pairs without forming their ratio (see
+[`OneDiv`](@ref); [`Classic`](@ref) construction remains available through
+[`set_weight_method`](@ref)). Each pair is stored scaled by a power of 2 so that
+``\\max(|A_k|, |B_k|) \\in [1, 2)``.
+
+A pair with ``B_k = 0`` is an infinite coefficient, which truncates the tail at level ``k``;
+i.e., the fraction equals the one before the last node was added. Adding a node after an
+infinite coefficient is a breakdown, as is a new pair ``(0, 0)``. A pair with ``A_k = 0``
+makes the node ``z_{k-1}`` unattainable, but the construction can continue past it.
 """
 struct Homogeneous{S} <: ThieleCoefficients{S}
     A::Vector{S}
@@ -56,6 +66,7 @@ Base.:*(::One, x::Number) = x
 Base.:*(x::Number, ::One) = x
 Base.:*(::One, ::One) = One()
 Base.:/(x::Number, ::One) = x
+Base.iszero(::One) = false
 Base.broadcastable(o::One) = Ref(o)
 
 numer(c::InverseDifferences, k) = @inbounds c.w[k]
@@ -63,15 +74,19 @@ denom(::InverseDifferences, k) = One()
 numer(c::Homogeneous, k) = @inbounds c.A[k]
 denom(c::Homogeneous, k) = @inbounds c.B[k]
 
-Base.length(c::InverseDifferences) = length(c.w)
-Base.length(c::Homogeneous) = length(c.A)
 Base.eltype(::ThieleCoefficients{S}) where {S} = S
+
+Base.length(c::InverseDifferences) = length(c.w)
 Base.copy(c::InverseDifferences) = InverseDifferences(copy(c.w))
-Base.copy(c::Homogeneous) = Homogeneous(copy(c.A), copy(c.B))
 Base.isreal(c::InverseDifferences) = isreal(c.w)
-Base.isreal(c::Homogeneous) = isreal(c.A) && isreal(c.B)
 weights(c::InverseDifferences) = c.w
-weights(c::Homogeneous) = c.A ./ c.B
+
+Base.length(c::Homogeneous) = length(c.A)
+Base.copy(c::Homogeneous) = Homogeneous(copy(c.A), copy(c.B))
+Base.isreal(c::Homogeneous) = isreal(c.A) && isreal(c.B)
+weights(c::Homogeneous) = _ratio.(c.A, c.B)
+# A/B, but Inf (rather than the NaN of complex division) for an infinite coefficient
+_ratio(A, B) = iszero(B) && !iszero(A) ? oftype(A / one(B), Inf) : A / B
 
 # The form as a selector type (`InverseDifferences` or `Homogeneous`).
 _form(::InverseDifferences) = InverseDifferences
@@ -83,23 +98,55 @@ _map(f, c::Homogeneous) = Homogeneous(map(f, c.A), map(f, c.B))
 _convert(::Type{S}, c::InverseDifferences) where {S} = InverseDifferences(convert(Vector{S}, c.w))
 _convert(::Type{S}, c::Homogeneous) where {S} = Homogeneous(convert(Vector{S}, c.A), convert(Vector{S}, c.B))
 
-# Coefficients of each form from inverse differences (whose denominators are 1)
-_from_weights(::Type{InverseDifferences}, w::Vector) = InverseDifferences(w)
-_from_weights(::Type{Homogeneous}, w::Vector) = Homogeneous(w, one.(w))
+# Scale the pair (P, Q) by a power of 2, so that max(|P|, |Q|) ∈ [1, 2). A pair that is
+# zero or not finite is left alone.
+function _normalize_pair(P, Q)
+    m = max(abs(P), abs(Q))
+    (iszero(m) || !isfinite(m)) && return P, Q
+    s = ldexp(one(m), -exponent(m))
+    return P * s, Q * s
+end
 
-# Append the coefficient with inverse difference P/Q. For now the homogeneous form also
-# stores the ratio, with denominator 1.
+# Coefficients of each form from inverse differences (infinity becomes the pair (1, 0))
+_from_weights(::Type{InverseDifferences}, w::Vector) = InverseDifferences(w)
+function _from_weights(::Type{Homogeneous}, w::Vector)
+    A, B = similar(w), similar(w)
+    for k in eachindex(w)
+        A[k], B[k] = _normalize_pair(_as_pair(w[k])...)
+    end
+    return Homogeneous(A, B)
+end
+_as_pair(w) = isinf(w) ? (one(w), zero(w)) : (w, one(w))
+
+# Whether adding the coefficient P/Q is a breakdown of the construction. An infinite
+# coefficient (Q = 0 in the homogeneous form) means that the previous fraction already
+# interpolates the new node; the fraction is valid, and equals the previous one. But the
+# continuation past it is not: the next coefficient is forced to be 0 whatever the data, and
+# the fraction is 0/0 at every point. So adding a node after an infinite coefficient is a
+# breakdown, as is a new pair (0, 0) or a NaN. (The greedy choice of nodes never produces an
+# infinite coefficient: it picks a point of largest error, and the error at such a node is 0.)
+_isbreakdown(c::InverseDifferences, P, Q) = isnan(P / Q) || _ends_infinite(c)
+_isbreakdown(c::Homogeneous, P, Q) =
+    isnan(P) || isnan(Q) || (iszero(P) && iszero(Q)) || (isinf(P) && isinf(Q)) || _ends_infinite(c)
+_ends_infinite(c::InverseDifferences) = !isempty(c.w) && isinf(last(c.w))
+_ends_infinite(c::Homogeneous) = !isempty(c.B) && iszero(last(c.B))
+
+# Append the coefficient with inverse difference P/Q.
 _push!(c::InverseDifferences, P, Q) = (push!(c.w, P / Q); c)
-function _push!(c::Homogeneous, P, Q)
-    w = P / Q
-    push!(c.A, w)
-    push!(c.B, one(w))
+function _push!(c::Homogeneous{S}, P, Q) where {S}
+    P, Q = convert(S, P), convert(S, Q)
+    if isinf(P)    # from the classic construction: an infinite coefficient
+        P, Q = one(S), zero(S)
+    end
+    P, Q = _normalize_pair(P, Q)
+    push!(c.A, P)
+    push!(c.B, Q)
     return c
 end
 
 # The value at infinity, for an odd number of nodes, is the sum of the odd-indexed weights.
 _sum_odd(c::InverseDifferences) = sum(c.w[1:2:end])
-_sum_odd(c::Homogeneous) = sum(c.A[1:2:end] ./ c.B[1:2:end])
+_sum_odd(c::Homogeneous) = sum(_ratio.(c.A[1:2:end], c.B[1:2:end]))
 
 # Scalar operations on the coefficients:
 # r + s adds s to the first weight
@@ -177,8 +224,11 @@ nodes(r::Thiele) = r.nodes
 Base.values(r::Thiele) = r.values
 weights(r::Thiele) = weights(r.coeffs)
 
-# The homogeneous coefficients (A, B), with weights A ./ B. Internal for now.
-homogeneous_weights(r::Thiele{T,S,<:Homogeneous}) where {T,S} = (r.coeffs.A, r.coeffs.B)
+# The stored coefficients, as an `InverseDifferences` (field `w`) or `Homogeneous` (fields `A`,
+# `B`) object; `Thiele(nodes(r), values(r), coefficients(r))` rebuilds `r`. Unlike `weights`,
+# this keeps the gauge of the homogeneous form and represents an infinite coefficient exactly.
+# Internal for now.
+coefficients(r::Thiele) = r.coeffs
 
 function degrees(r::Thiele)
     n = length(r.nodes) - 1
@@ -217,7 +267,9 @@ abstract type ThieleMethod end
 
 Evaluate a [`Thiele`](@ref) via the numerator/denominator pair recurrence, deferring the
 single division to the end. Faster and the default for point evaluation; falls back to
-[`Classic`](@ref) if the denominator underflows to zero.
+[`Classic`](@ref) if the denominator underflows to zero. For new-weight computation in
+`add_node!` it is the projective recurrence, which returns the new coefficient as a pair; it is
+the default there for the [`Homogeneous`](@ref) form.
 """
 struct OneDiv  <: ThieleMethod end
 
@@ -226,12 +278,14 @@ struct OneDiv  <: ThieleMethod end
 
 Evaluate a [`Thiele`](@ref) by the textbook backward continued-fraction recurrence (one
 division per node). Slower than [`OneDiv`](@ref) but the default for new-weight computation in
-`add_node!`.
+`add_node!` for the [`InverseDifferences`](@ref) form.
 """
 struct Classic <: ThieleMethod end
 
 default_eval_method()   = OneDiv()    # point evaluation
-default_weight_method() = Classic()   # new-weight computation in `add_node!`
+# New-weight computation in `add_node!`, by coefficient form; `set_weight_method` overrides it.
+default_weight_method(::InverseDifferences) = Classic()
+default_weight_method(::Homogeneous) = OneDiv()
 
 """
     set_eval_method(m::ThieleMethod)
@@ -244,12 +298,24 @@ set_eval_method(m::ThieleMethod)   = (@eval default_eval_method()   = $m; m)
 
 """
     set_weight_method(m::ThieleMethod)
+    set_weight_method()
 
 Globally select the recurrence used for Thiele new-weight computation in `add_node!`
-(`OneDiv()` or `Classic()`). Intended for testing; each call recompiles the affected path.
-See also [`set_eval_method`](@ref).
+(`OneDiv()` or `Classic()`), for both coefficient forms. With no argument, restore the
+defaults: `Classic()` for [`InverseDifferences`](@ref) and `OneDiv()` (projective
+construction) for [`Homogeneous`](@ref). Intended for testing; each call recompiles the
+affected path. See also [`set_eval_method`](@ref).
 """
-set_weight_method(m::ThieleMethod) = (@eval default_weight_method() = $m; m)
+function set_weight_method(m::ThieleMethod)
+    @eval default_weight_method(::InverseDifferences) = $m
+    @eval default_weight_method(::Homogeneous) = $m
+    return m
+end
+function set_weight_method()
+    @eval default_weight_method(::InverseDifferences) = Classic()
+    @eval default_weight_method(::Homogeneous) = OneDiv()
+    return nothing
+end
 
 # Empty instances, used only as method selectors in `approximate`; e.g. `Thiele(Homogeneous)`.
 Thiele() = Thiele(InverseDifferences)
@@ -501,12 +567,26 @@ function _evaluate_numden_derivs(r::Thiele, z::Number)
     end
 end
 
+# Rows of the pencils for poles and roots. Row k of the classic pencil holds wₖ, -1, -1 and
+# a node; the homogeneous form multiplies it by Bₖ, which leaves the eigenvalues alone but
+# admits Bₖ = 0. Each row is rescaled to the stored gauge, so that a power-of-2 equivalence
+# transformation leaves the pencil, and hence the eigenvalues, bitwise unchanged.
+_pencil_rows(c::InverseDifferences, idx, ::Type{T}) where {T} = view(c.w, idx), ones(T, length(idx))
+function _pencil_rows(c::Homogeneous, idx, ::Type)
+    A, B = c.A[idx], c.B[idx]
+    for (i, k) in enumerate(idx)
+        A[i], B[i] = _normalize_pair(c.A[k], c.B[k])
+    end
+    return A, B
+end
+
 function poles(r::Thiele{T,S}) where {T,S}
     n = length(r.nodes)
     (n < 3) && return S[]
-    C = diagm(1 => -ones(T, n-2))
+    A, B = _pencil_rows(r.coeffs, 2:n, T)
+    C = diagm(1 => -B[1:n-2])
     xi = view(r.nodes, 2:n-1)
-    D = diagm(0 => view(weights(r), 2:n), -1 => -ones(T, n-2), 1 => -xi)
+    D = diagm(0 => A, -1 => -B[2:n-1], 1 => -B[1:n-2] .* xi)
     z = try
         filter(isfinite, eigvals(D, C))
     catch
@@ -518,9 +598,10 @@ end
 
 function roots(r::Thiele{S,T}) where {S,T}
     n = length(r.nodes)
-    C = diagm(1 => -ones(T, n-1))
+    A, B = _pencil_rows(r.coeffs, 1:n, T)
+    C = diagm(1 => -B[1:n-1])
     xi = view(r.nodes, 1:n-1)
-    D = diagm(0 => weights(r), -1 => -ones(T, n-1), 1 => -xi)
+    D = diagm(0 => A, -1 => -B[2:n], 1 => -B[1:n-1] .* xi)
     return filter(isfinite, eigvals(D, C))
 end
 
@@ -561,8 +642,19 @@ function Thiele(nodes::AbstractVector, values::AbstractVector, coeffs::ThieleCoe
     return Thiele{real_type(S)}(convert(Vector{S}, nodes), convert(Vector{S}, values), _convert(S, coeffs))
 end
 
-# Interpolate the values y at the nodes x, storing the coefficients in the given form.
-function Thiele(x::AbstractVector, y::AbstractVector, ::Type{C}=InverseDifferences) where {C<:ThieleCoefficients}
+# Interpolate the values y at the nodes x, storing the coefficients in the given form. The
+# homogeneous form is built node by node, with its default (projective) construction.
+function Thiele(x::AbstractVector, y::AbstractVector, ::Type{Homogeneous})
+    S = float(promote_type(eltype(x), eltype(y)))
+    x, y = convert(Vector{S}, x), convert(Vector{S}, y)
+    r = Thiele(x[1:1], y[1:1], _from_weights(Homogeneous, y[1:1]))
+    for i in 2:length(x)
+        add_node!(r, x[i], y[i])
+    end
+    return r
+end
+
+function Thiele(x::AbstractVector, y::AbstractVector, ::Type{InverseDifferences}=InverseDifferences)
     idx = axes(x, 1)
     d = copy(y)
     for (len, i) in enumerate(idx)
@@ -570,13 +662,13 @@ function Thiele(x::AbstractVector, y::AbstractVector, ::Type{C}=InverseDifferenc
             d[i] = (x[i] - x[k]) / (d[i] - d[k])
         end
     end
-    return Thiele(collect(x), y, _from_weights(C, collect(d)))
+    return Thiele(collect(x), y, InverseDifferences(collect(d)))
 end
 
 # update in-place the nodes and weights
-function add_node!(r::Thiele, z_new, y_new, method::ThieleMethod=default_weight_method())
+function add_node!(r::Thiele, z_new, y_new, method::ThieleMethod=default_weight_method(r.coeffs))
     P, Q = _new_weight(method, r.nodes, r.coeffs, z_new, y_new)
-    if isnan(P / Q)
+    if _isbreakdown(r.coeffs, P, Q)
         throw(NaNException("Adding node at $z_new caused NaN weight"))
         @debug("Adding node at $z_new caused NaN weight")
     end
@@ -610,8 +702,12 @@ end
 function _new_weight_classic(z, c, z_new, y_new)
     u = y_new
     @inbounds for k in eachindex(z)
-        D = u - numer(c, k) / denom(c, k)
         N = z_new - z[k]
+        if iszero(denom(c, k))    # an infinite coefficient: u ← N / (u - ∞) = 0
+            u = zero(u)
+            continue
+        end
+        D = u - numer(c, k) / denom(c, k)
         u =
         if iszero(D)
             if iszero(N)

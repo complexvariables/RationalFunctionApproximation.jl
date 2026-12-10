@@ -208,6 +208,7 @@ end
 nodes(r::AbstractApproximation, args...) = nodes(r.fun, args...)
 Base.values(r::AbstractApproximation, args...) = values(r.fun, args...)
 weights(r::AbstractApproximation, args...) = weights(r.fun, args...)
+coefficients(r::AbstractApproximation) = coefficients(r.fun)
 degree(r::AbstractApproximation) = degree(r.fun)
 degrees(r::AbstractApproximation) = degrees(r.fun)
 poles(F::AbstractApproximation) = poles(F.fun)

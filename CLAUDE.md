@@ -58,15 +58,26 @@ ext/
 **`Barycentric{T,S}`** (barycentric.jl:13) — alias `AAA = Barycentric`  
 Fields: `nodes`, `values`, `weights`, `w_times_f`
 
-**`Thiele{T,S}`** (thiele.jl) — default method; continued fraction representation; alias `TCF = Thiele`  
+**`Thiele{T,S,C}`** (thiele.jl) — default method; continued fraction representation; alias `TCF = Thiele`  
 Fields: `nodes`, `values`, `coeffs::C`, where the type parameter `C <: ThieleCoefficients` is the
 coefficient form: `InverseDifferences` (default; the weights `wₖ`) or `Homogeneous` (pairs `(Aₖ, Bₖ)`
 with `wₖ = Aₖ/Bₖ`). Select with `Thiele(Homogeneous)`. Kernels read coefficients only through
 `numer(c, k)` / `denom(c, k)`; the classic form's `denom` is the singleton `One()`, which compiles
 away, so it costs nothing. Rescaling a pair `(Aₖ, Bₖ)` is an equivalence transformation (value
-unchanged; exact for powers of 2). `weights(r)` gives the ratios; the internal
-`homogeneous_weights(r)` returns `(A, B)`.  
-Two evaluation strategies: classic and numerically stable `onediv`.
+unchanged; exact for powers of 2). `weights(r)` always gives the inverse differences `wₖ` (the
+ratios, a lossy view of the homogeneous form); the internal `coefficients(r)` returns the stored
+coefficient object for either form, and `Thiele(nodes(r), values(r), coefficients(r))` rebuilds `r`.  
+Two evaluation strategies: classic and numerically stable `onediv`.  
+New coefficients come from `add_node!` as a pair `(P, Q)`. The default construction method
+depends on the form (`default_weight_method(coeffs)`): `Classic()` for `InverseDifferences`,
+projective `OneDiv()` for `Homogeneous`; `set_weight_method(m)` overrides both and
+`set_weight_method()` restores the defaults. The homogeneous form stores each pair in the
+pair-normalized gauge, scaled by a power of 2 so that `max(|A|, |B|) ∈ [1, 2)`. `B = 0` is an
+infinite coefficient (it truncates the tail; the fraction equals the previous one). Adding a node
+after an infinite coefficient is a breakdown (`_isbreakdown`; every continuation is 0/0), as is a
+new `(0, 0)` or NaN; greedy node selection never produces an infinite coefficient. A zero
+coefficient `Aₖ = 0` only makes node `z_{k-1}` unattainable; construction continues past it. Poles and roots
+use a pencil built from the pairs (rows scaled by `Bₖ`, renormalized), not from the weights.
 
 **`PartialFractions{S}`** (parfrac.jl:158) — for approximation with prescribed poles  
 Fields: `polynomial::ArnoldiPolynomial`, `poles`, `residues`
