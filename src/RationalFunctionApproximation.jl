@@ -28,6 +28,7 @@ export ThieleMethod, OneDiv, Classic, set_eval_method, set_weight_method
 export InverseDifferences, Homogeneous
 include("barycentric.jl")
 include("thiele.jl")
+include("thiele_scaling.jl")
 
 export ArnoldiBasis, ArnoldiPolynomial, PartialFractions
 include("parfrac.jl")

@@ -226,7 +226,7 @@ weights(r::Thiele) = weights(r.coeffs)
 
 # The stored coefficients, as an `InverseDifferences` (field `w`) or `Homogeneous` (fields `A`,
 # `B`) object; `Thiele(nodes(r), values(r), coefficients(r))` rebuilds `r`. Unlike `weights`,
-# this keeps the gauge of the homogeneous form and represents an infinite coefficient exactly.
+# this keeps the scaling of each homogeneous pair and represents an infinite coefficient exactly.
 # Internal for now.
 coefficients(r::Thiele) = r.coeffs
 
@@ -569,7 +569,7 @@ end
 
 # Rows of the pencils for poles and roots. Row k of the classic pencil holds wₖ, -1, -1 and
 # a node; the homogeneous form multiplies it by Bₖ, which leaves the eigenvalues alone but
-# admits Bₖ = 0. Each row is rescaled to the stored gauge, so that a power-of-2 equivalence
+# admits Bₖ = 0. Each row is rescaled by the pair normalization, so that a power-of-2 equivalence
 # transformation leaves the pencil, and hence the eigenvalues, bitwise unchanged.
 _pencil_rows(c::InverseDifferences, idx, ::Type{T}) where {T} = view(c.w, idx), ones(T, length(idx))
 function _pencil_rows(c::Homogeneous, idx, ::Type)

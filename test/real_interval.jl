@@ -280,7 +280,7 @@
         @test isapprox(weights(rh)[1:8], weights(rc)[1:8]; rtol=1e-12)
         @test pass(rh, rc, pts; rtol=1e-12)
         @test pass(rh * 3, rc * 3, pts; rtol=1e-12)
-        # the stored gauge
+        # the pair normalization
         (; A, B) = RFA.coefficients(rh)
         @test all(@. 1 <= max(abs(A), abs(B)) < 2)
         @test weights(rh) == A ./ B

@@ -27,6 +27,7 @@ src/
   aaa.jl                             — Legacy AAA (discrete) implementation
   barycentric.jl                     — Barycentric representation + AAA continuum algorithm
   thiele.jl                          — Thiele continued fraction representation
+  thiele_scaling.jl                  — Equivalence scalings of Thiele pairs, invariants, spread, centering (internal)
   parfrac.jl                         — Partial fractions + ArnoldiBasis
   approximation.jl                   — approximate() function, ContinuumApproximation, DiscreteApproximation
   discretized_path.jl                — Path discretization for complex domains
@@ -36,7 +37,7 @@ src/
 test/
   runtests.jl, RFATests.jl           — Runner and main test module (ReTest framework)
   aaa.jl, discrete.jl, real_interval.jl, imag_interval.jl
-  circle.jl, discretized-path.jl, operations.jl, parfrac.jl, custom.jl
+  circle.jl, discretized-path.jl, operations.jl, parfrac.jl, custom.jl, thiele_scaling.jl
 
 ext/
   RFAForwardDiffExt.jl               — ForwardDiff autodiff
@@ -71,13 +72,21 @@ Two evaluation strategies: classic and numerically stable `onediv`.
 New coefficients come from `add_node!` as a pair `(P, Q)`. The default construction method
 depends on the form (`default_weight_method(coeffs)`): `Classic()` for `InverseDifferences`,
 projective `OneDiv()` for `Homogeneous`; `set_weight_method(m)` overrides both and
-`set_weight_method()` restores the defaults. The homogeneous form stores each pair in the
-pair-normalized gauge, scaled by a power of 2 so that `max(|A|, |B|) ∈ [1, 2)`. `B = 0` is an
+`set_weight_method()` restores the defaults. The homogeneous form stores each pair
+normalized: scaled by a power of 2 so that `max(|A|, |B|) ∈ [1, 2)`. `B = 0` is an
 infinite coefficient (it truncates the tail; the fraction equals the previous one). Adding a node
 after an infinite coefficient is a breakdown (`_isbreakdown`; every continuation is 0/0), as is a
 new `(0, 0)` or NaN; greedy node selection never produces an infinite coefficient. A zero
 coefficient `Aₖ = 0` only makes node `z_{k-1}` unattainable; construction continues past it. Poles and roots
 use a pencil built from the pairs (rows scaled by `Bₖ`, renormalized), not from the weights.
+Equivalence scalings (thiele_scaling.jl, all internal): `rescale_pairs`, `rescale_pairs_pow2`
+(exact), `normalize_pairs`, `units_normalization` (partial numerators `(z - zₖ)/L`), and
+`center(r, X)`, which scales pairs by powers of 2 so each level state's range over samples `X` is
+centered on 10⁰ (evaluation bitwise unchanged). Invariants: `kappa(r, z)` (κₖ = (z - zₖ)/(wₖwₖ₊₁)),
+`length_scales(r)`, `tail_sensitivities(r, z)` (hₖ; `|h₁⋯hₖ|` is the sensitivity of r to the tail
+below level k). Range diagnostics: `level_ranges`, `spread` (invariant), `predicted_spread`
+(½ spread of ∏(z - zⱼ)). Level k is the pair-recurrence state after pair k, measured as
+`max(|a|, |b/Bₖ₋₁|)` so that every constant scaling multiplies it by one factor.
 
 **`PartialFractions{S}`** (parfrac.jl:158) — for approximation with prescribed poles  
 Fields: `polynomial::ArnoldiPolynomial`, `poles`, `residues`
